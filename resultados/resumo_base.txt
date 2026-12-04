@@ -1,0 +1,15 @@
+Clientes: 7043
+Atributos usados: 19
+TotalCharges ausentes (tenure=0) tratados como 0: 11
+Taxa de churn: 0.2654 (1869 clientes)
+MonthlyCharges: media=64.76 mediana=70.35 min=18.25 max=118.75
+Churn por contrato:
+Contract
+Month-to-month    0.4271
+One year          0.1127
+Two year          0.0283
+Modelo escolhido (menor Brier na CV): xgboost
+Custo de abordar todos: 308884.96
+Clientes com lucro_i > 0: 3362
+Soma de lucro_i positivos: 282396.63
+Orcamentos de referencia: 5% = 15444.25, 10% = 30888.50, 20% = 61776.99, 30% = 92665.49
