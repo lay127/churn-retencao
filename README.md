@@ -17,14 +17,19 @@ src/modelo.py                 Regressão Logística e XGBoost
 src/parametros.py             cálculo de v_i, c_i e lucro_i
 src/otimizacao/               PI com PuLP (Pessoa 2) e guloso (Pessoa 3)
 scripts/01_dados_modelo.py    etapa 1: limpeza, treino e exportação de p_i
-resultados/                   métricas, resumo da base e figuras
+scripts/02_experimentos.py    etapa 3: PI × guloso, tabelas e gráficos
+resultados/                   métricas, resumo da base, experimentos e figuras
+artigo/                       artigo (LaTeX, modelo IEEE) e PDF
 ```
 
 ## Como rodar
 
+Requer Python 3.12 ou mais novo (exigência do PuLP 4).
+
 ```bash
 pip install -r requirements.txt
 python scripts/01_dados_modelo.py
+python scripts/02_experimentos.py
 ```
 
 ## Arquivo `data/processed/clientes_pi.csv`

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-import time
 from pathlib import Path
 
 import numpy as np
@@ -27,90 +26,15 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.otimizacao.guloso import guloso, limite_superior_lp  # noqa: E402
+from src.otimizacao.guloso import guloso, limite_superior_lp
+from src.otimizacao.pi import resolver_pi
 
 try:
-    from src.config import FRACOES_ORCAMENTO  # noqa: E402
+    from src.config import FRACOES_ORCAMENTO
 except Exception:  # config ausente ou sem a constante
     FRACOES_ORCAMENTO = [0.05, 0.10, 0.20, 0.30]
 
-_AVISO_PULP = False
 METODOS = ["PI (exato)", "Guloso razão", "Guloso prob."]
-
-
-# --------------------------------------------------------------------------
-# Solver exato. Se o módulo da Pessoa 2 tiver uma função equivalente, basta
-# trocar o corpo de resolver_exato() por uma chamada a ela, mantendo o retorno.
-# --------------------------------------------------------------------------
-def _var_binaria(pulp, nome):
-    """Cria variável binária tolerando mudanças de assinatura entre versões do PuLP."""
-    tentativas = (
-        lambda: pulp.LpVariable(nome, lowBound=0, upBound=1, cat="Binary"),
-        lambda: pulp.LpVariable(nome, 0, 1, pulp.LpBinary),
-        lambda: pulp.LpVariable(nome, lowBound=0, upBound=1, cat="Integer"),
-        lambda: pulp.LpVariable(nome, 0, 1, "Integer"),
-    )
-    ultimo = None
-    for t in tentativas:
-        try:
-            return t()
-        except (TypeError, AttributeError) as e:
-            ultimo = e
-    raise TypeError(f"Nenhuma assinatura de LpVariable funcionou: {ultimo}")
-
-
-def resolver_exato(lucro, custo, B, limite_tempo):
-    """Mochila 0-1 exata. Usa PuLP/CBC; se PuLP não existir, cai para
-    scipy.optimize.milp (HiGHS). Só entram variáveis com lucro_i > 0 (as demais
-    nunca melhoram a solução), o mesmo conjunto de candidatos do guloso."""
-    n = len(custo)
-    cand = np.flatnonzero(lucro > 0)
-    x = np.zeros(n, dtype=np.int8)
-    t0 = time.perf_counter()
-    try:
-        import pulp
-
-        prob = pulp.LpProblem("retencao", pulp.LpMaximize)
-        xv = {int(i): _var_binaria(pulp, f"x_{i}") for i in cand}
-        prob += pulp.lpSum(float(lucro[i]) * v for i, v in xv.items())
-        prob += pulp.lpSum(float(custo[i]) * v for i, v in xv.items()) <= float(B)
-        prob.solve(pulp.PULP_CBC_CMD(msg=False, timeLimit=limite_tempo, gapRel=0.0))
-        status = pulp.LpStatus[prob.status]
-        for i, v in xv.items():
-            x[i] = int(round(v.value() or 0))
-        solver = "PuLP/CBC"
-        # CBC reporta "Optimal" também ao estourar tempo com solução viável
-        # em algumas versões; o tempo medido ajuda a identificar.
-    except (ImportError, TypeError, AttributeError) as e:
-        global _AVISO_PULP
-        if not _AVISO_PULP:
-            _AVISO_PULP = True
-            print(f"AVISO: PuLP indisponível/incompatível ({type(e).__name__}: {e}); "
-                  "usando scipy/HiGHS em todas as execuções.", flush=True)
-        x[:] = 0
-        from scipy.optimize import Bounds, LinearConstraint, milp
-
-        res = milp(
-            c=-lucro[cand],
-            constraints=LinearConstraint(custo[cand][None, :], -np.inf, B),
-            integrality=np.ones(len(cand)),
-            bounds=Bounds(0, 1),
-            options={"time_limit": limite_tempo, "mip_rel_gap": 0.0},
-        )
-        if res.x is not None:
-            x[cand] = np.round(res.x).astype(np.int8)
-        status = "Optimal" if res.status == 0 else "TimeLimit"
-        solver = "scipy/HiGHS"
-    tempo = time.perf_counter() - t0
-    return {
-        "x": x,
-        "lucro": float(lucro[x == 1].sum()),
-        "custo_usado": float(custo[x == 1].sum()),
-        "n_sel": int(x.sum()),
-        "tempo_s": tempo,
-        "status": status,
-        "solver": solver,
-    }
 
 
 def medir_guloso(df_arrays, B, criterio, repeticoes=5):
@@ -142,7 +66,7 @@ def rodar(df, tamanhos, reps, limite_tempo, seed):
             total = custo.sum()
             for f in FRACOES_ORCAMENTO:
                 B = f * total
-                ex = resolver_exato(lucro, custo, B, limite_tempo)
+                ex = resolver_pi(lucro, custo, B, limite_tempo)
                 ub = limite_superior_lp(lucro, custo, B)
                 resultados = {
                     "PI (exato)": ex,
@@ -199,6 +123,13 @@ def graficos(res, N, pasta):
     full = res[res.n == N]
     fr = sorted(full.fracao.unique())
     xs = np.arange(len(fr))
+    ns = sorted(res.n.unique())
+
+    def eixo_n(ax):
+        # só os tamanhos testados: os rótulos automáticos do eixo log se sobrepõem
+        ax.set_xscale("log")
+        ax.set_xticks(ns, [str(n) for n in ns])
+        ax.xaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
 
     # 1) lucro por orçamento
     fig, ax = plt.subplots(figsize=(6.4, 3.8))
@@ -229,7 +160,7 @@ def graficos(res, N, pasta):
     for m in METODOS:
         g = res[res.metodo == m].groupby("n").tempo_s.mean()
         ax.plot(g.index, g.values, "o-", label=m, color=cores[m])
-    ax.set_xscale("log"); ax.set_yscale("log")
+    eixo_n(ax); ax.set_yscale("log")
     ax.set_xlabel("Número de clientes n")
     ax.set_ylabel("Tempo médio de execução (s)")
     ax.legend(frameon=False)
@@ -242,7 +173,7 @@ def graficos(res, N, pasta):
             g = res[(res.metodo == m) & (res.fracao == f)].groupby("n").gap_pct
             ax.errorbar(g.mean().index, g.mean().values, yerr=g.std().fillna(0).values,
                         marker="o", capsize=2, label=f"B = {int(round(f*100))}%")
-        ax.set_xscale("log"); ax.set_title(m)
+        eixo_n(ax); ax.set_title(m)
         ax.set_xlabel("Número de clientes n")
     axs[0].set_ylabel("Gap em relação ao ótimo (%)")
     axs[1].legend(frameon=False)
