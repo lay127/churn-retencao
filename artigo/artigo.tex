@@ -1,0 +1,358 @@
+\documentclass[journal,a4paper]{IEEEtran}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[brazilian]{babel}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{cite}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{../resultados/figuras/}}
+\renewcommand{\IEEEkeywordsname}{Palavras-chave}
+\hyphenation{oti-mi-za-ção pro-ba-bi-li-da-de heu-rís-ti-ca heu-rís-ti-cas or-ça-men-to}
+
+\begin{document}
+
+\title{Retenção de Clientes sob Orçamento:\\ Programação Inteira \emph{versus} Heurística Gulosa}
+
+\author{Glória~Eleanor, Layla~Silva e Pedro~Couto%
+\thanks{Os autores são do Instituto de Ciências Exatas e Informática (ICEI) da Pontifícia Universidade Católica de Minas Gerais (PUC Minas), Belo Horizonte, MG, Brasil.}%
+\thanks{Trabalho final da disciplina Otimização de Sistemas, Prof. Maury Meirelles Gouvêa Jr., segundo semestre de 2026.}%
+\thanks{Código-fonte, dados e resultados: \protect\url{https://github.com/lay127/churn-retencao}.}}
+
+\markboth{Otimização de Sistemas, PUC Minas, dezembro de 2026}%
+{Eleanor, Silva e Couto: Retenção de Clientes sob Orçamento}
+
+\maketitle
+
+\begin{abstract}
+Campanhas de retenção têm orçamento limitado, de modo que a empresa precisa escolher quais clientes abordar. Este trabalho modela essa escolha como um problema da mochila 0-1: cada cliente tem um custo de abordagem e um lucro esperado, calculado a partir da probabilidade de cancelamento estimada por um modelo de aprendizado de máquina, e busca-se o conjunto de maior lucro esperado que cabe no orçamento. Sobre a base IBM Telco Customer Churn (7.043 clientes), as probabilidades foram estimadas com XGBoost em validação cruzada e três métodos de seleção foram comparados: Programação Inteira, resolvida de forma exata por \emph{branch-and-cut}, e duas heurísticas gulosas, uma ordenada pela razão entre ganho e custo e outra pela probabilidade de cancelamento. Em 164 instâncias, com 500 a 7.043 clientes e orçamentos de 5\% a 30\% do custo de abordar todos, a Programação Inteira provou a otimalidade em todas, em menos de um segundo cada. Na base completa, a heurística por razão perdeu no máximo 0,03\% do lucro ótimo e a heurística por probabilidade, no máximo 0,40\%, ambas em menos de um milissegundo. A perda cresce em instâncias pequenas e orçamentos apertados, chegando a 1,4\% e 2,5\% no pior caso, o que ainda corresponde a mais de 97\% do lucro ótimo.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Retenção de clientes, \emph{churn}, problema da mochila, programação inteira, heurística gulosa.
+\end{IEEEkeywords}
+
+\section{Introdução}
+
+\IEEEPARstart{E}{m} serviços por assinatura, como telefonia e internet, a receita depende de o cliente permanecer na base. O cancelamento do serviço, conhecido como \emph{churn}, é por isso um dos principais alvos de modelos preditivos nas empresas de telecomunicações: com o histórico de cada cliente, estima-se a probabilidade de ele cancelar e, com essa estimativa, decide-se a quem oferecer uma ação de retenção, como um desconto temporário~\cite{verbeke2012}.
+
+A previsão, porém, é só metade da decisão. Uma campanha de retenção custa dinheiro por cliente abordado e dispõe de um orçamento finito, e os clientes diferem tanto no valor que representam quanto no custo de abordá-los. A prática mais comum é ordenar os clientes pela probabilidade de cancelamento e abordar os primeiros da lista até esgotar os recursos~\cite{verbeke2012}. Essa regra ignora o valor e o custo de cada cliente, e a literatura defende que o lucro da campanha, e não a acurácia do modelo, deve orientar a escolha~\cite{verbeke2012,lemmens2020}.
+
+O problema tratado neste trabalho é o seguinte: dadas as probabilidades de cancelamento estimadas, o valor de cada cliente, o custo de abordá-lo e um orçamento $B$, quais clientes devem receber a ação de retenção para que o lucro esperado da campanha seja máximo? Formulado assim, trata-se de um problema da mochila 0-1, um problema clássico de otimização combinatória~\cite{kellerer2004}.
+
+Os objetivos são: (i) formular a seleção de clientes como um problema da mochila 0-1 a partir de probabilidades de \emph{churn} estimadas sobre dados reais; (ii) resolvê-lo de forma exata por Programação Inteira (PI); (iii) implementar duas heurísticas gulosas, uma que reproduz a prática de ordenar pela probabilidade e outra que ordena pela razão entre ganho e custo; e (iv) comparar os três métodos em qualidade da solução e tempo de execução, variando o número de clientes e o orçamento.
+
+A comparação se justifica por uma questão prática: vale a pena usar um método exato, ou uma regra simples de ordenação já é suficiente? A solução exata serve de referência para medir quanto lucro cada heurística deixa de capturar, e o estudo mostra em que condições essa perda é desprezível e em que condições ela cresce.
+
+O restante do artigo está organizado da seguinte forma. A Seção~\ref{sec:revisao} apresenta a fundamentação teórica e os trabalhos relacionados. A Seção~\ref{sec:metodologia} descreve os dados, o modelo preditivo, a formulação e os métodos de solução. A Seção~\ref{sec:experimentos} traz o estudo experimental e a Seção~\ref{sec:conclusao}, as conclusões.
+
+\section{Revisão da Literatura}
+\label{sec:revisao}
+
+\subsection{O problema da mochila 0-1}
+
+No problema da mochila 0-1 há $n$ itens, cada um com um retorno e um peso, e uma capacidade; deseja-se escolher o subconjunto de itens de maior retorno total cujo peso total não excede a capacidade. O problema é NP-difícil, mas admite algoritmos de programação dinâmica pseudopolinomiais quando os pesos são inteiros e, na prática, instâncias com milhares de itens são resolvidas rapidamente por métodos enumerativos~\cite{kellerer2004}. Cacchiani \emph{et al.}~\cite{cacchiani2022} revisam os avanços recentes para o problema e suas variantes.
+
+A relaxação linear do problema, em que cada variável pode assumir qualquer valor entre 0 e 1, tem solução conhecida desde Dantzig~\cite{dantzig1957}: ordenam-se os itens pela razão entre retorno e peso, em ordem decrescente, e preenche-se a capacidade nessa ordem; o primeiro item que não cabe por inteiro, chamado item crítico, entra apenas na fração que ainda cabe. O valor dessa solução é um limite superior para o ótimo inteiro, e no máximo uma variável fica fracionária.
+
+Esse limite é a base dos métodos exatos. O \emph{branch-and-bound}, proposto por Land e Doig~\cite{land1960}, divide o problema em subproblemas fixando variáveis em 0 ou 1 e descarta os subproblemas cujo limite superior não supera a melhor solução inteira já encontrada. Os resolvedores atuais de Programação Inteira combinam essa enumeração com planos de corte, que apertam a relaxação linear, no esquema conhecido como \emph{branch-and-cut}~\cite{wolsey2020}.
+
+\subsection{Heurística gulosa}
+
+A mesma ordenação de Dantzig dá origem à heurística gulosa clássica: percorrem-se os itens em ordem decrescente de razão e inclui-se cada item que ainda cabe. No pior caso essa regra pode ficar arbitrariamente longe do ótimo, mas uma correção simples, que consiste em ficar com o melhor entre a solução gulosa e o item isolado de maior retorno, garante pelo menos metade do valor ótimo~\cite{kellerer2004}. Mais útil para este trabalho é a comparação com a relaxação linear: como a solução gulosa contém todos os itens que precedem o item crítico, a diferença entre o limite superior e o valor guloso não passa do retorno do item crítico. Quando há muitos itens pequenos em relação à capacidade, essa diferença é uma fração pequena do valor total.
+
+\subsection{Trabalhos relacionados}
+
+Verbeke \emph{et al.}~\cite{verbeke2012} argumentam que modelos de \emph{churn} em telecomunicações devem ser avaliados pelo lucro da campanha de retenção que eles viabilizam, e não apenas por medidas estatísticas de classificação. Lemmens e Gupta~\cite{lemmens2020} seguem a mesma direção e propõem uma função de perda baseada em lucro, que estima o impacto financeiro de intervir em cada cliente, além de um método para dimensionar a campanha.
+
+Entre os trabalhos recentes, Gómez-Vargas, Maldonado e Vairetti~\cite{gomezvargas2025} tratam a escolha dos clientes de uma campanha de retenção com uma abordagem do tipo \emph{predict-and-optimize}: em vez de prever a probabilidade de cancelamento e decidir depois, o modelo é treinado para minimizar o arrependimento da decisão, usando o valor individual de cada cliente. Em experimentos com bases reais de \emph{churn}, os autores relatam o maior lucro médio entre as estratégias comparadas.
+
+Vanderschueren \emph{et al.}~\cite{vanderschueren2024} estudam o problema geral de alocar recursos limitados a tarefas de resultado incerto, como a investigação de transações suspeitas de fraude. Os autores argumentam que classificar as tarefas e atender às de maior probabilidade é subótimo porque ignora a capacidade disponível, e propõem aprender diretamente a ordenação que maximiza o lucro esperado da alocação sob capacidade limitada.
+
+Sikri \emph{et al.}~\cite{sikri2024} tratam da etapa de previsão: comparam diversos classificadores, entre eles regressão logística e XGBoost, na previsão de \emph{churn} em telecomunicações e propõem uma técnica de balanceamento das classes, concluindo que os métodos de \emph{ensemble} têm o melhor desempenho.
+
+Os trabalhos~\cite{lemmens2020,gomezvargas2025,vanderschueren2024} incorporam o lucro ou a capacidade na etapa de aprendizado. O presente trabalho segue um caminho complementar: mantém um modelo preditivo convencional e trata a seleção como um problema explícito de otimização combinatória, com custo individual por cliente e orçamento em valor monetário, o que permite comparar a solução exata com regras de ordenação e medir a perda de cada uma.
+
+\section{Metodologia}
+\label{sec:metodologia}
+
+O método tem três etapas: estimar a probabilidade de cancelamento de cada cliente, calcular os parâmetros financeiros por cliente e selecionar os clientes sob orçamento. A implementação foi feita em Python.
+
+\subsection{Dados}
+
+Foi usada a base pública IBM Telco Customer Churn~\cite{ibmtelco}, com 7.043 clientes de uma operadora de telecomunicações e a indicação de quais cancelaram o serviço. Foram usados 19 atributos: quatro numéricos (idoso, meses de contrato, mensalidade e total faturado), quatro binários (cônjuge, dependentes, telefonia e fatura digital) e onze categóricos (gênero, serviços contratados, tipo de contrato e forma de pagamento). O total faturado estava em branco para 11 clientes com zero meses de contrato; como ainda não haviam sido faturados, o valor foi definido como zero.
+
+A taxa de cancelamento é de 26,5\% (1.869 clientes) e varia fortemente com o tipo de contrato: 42,7\% nos contratos mensais, 11,3\% nos anuais e 2,8\% nos bienais. A mensalidade vai de US\$~18,25 a US\$~118,75, com média de US\$~64,76.
+
+\subsection{Modelo de \emph{churn}}
+
+Dois modelos foram treinados: uma regressão logística, implementada com a biblioteca scikit-learn~\cite{pedregosa2011}, com atributos numéricos padronizados e categóricos em codificação \emph{one-hot}, e um XGBoost~\cite{chen2016} com 300 árvores de profundidade máxima 3 e taxa de aprendizado 0,05.
+
+Os modelos foram avaliados de duas formas. Uma partição estratificada de 80\% para treino e 20\% para teste serviu apenas para relatar o desempenho. Já as probabilidades usadas na otimização vêm de uma validação cruzada estratificada com cinco partições: cada cliente recebe a probabilidade prevista por um modelo que não o viu no treino. Assim, toda probabilidade $p_i$ que entra na otimização é uma previsão fora da amostra.
+
+O critério de escolha entre os modelos foi o menor escore de Brier~\cite{brier1950} na validação cruzada. O escore de Brier é a média dos quadrados das diferenças entre a probabilidade prevista e o resultado observado e mede a calibração das probabilidades. Ele foi preferido à área sob a curva ROC (AUC) porque $p_i$ entra no cálculo do lucro esperado como um valor, e não apenas como uma ordenação.
+
+\subsection{Parâmetros financeiros}
+
+A base não traz dados de campanhas, de modo que os parâmetros financeiros são hipotéticos. Seja $m_i$ a mensalidade do cliente $i$. Adotou-se:
+\begin{itemize}
+  \item valor do cliente: a receita de 12 meses, $v_i = 12\,m_i$;
+  \item custo da ação: um custo fixo de contato de US\$~5 mais um desconto de 20\% na mensalidade durante três meses, $c_i = 5 + 0{,}6\,m_i$;
+  \item taxa de sucesso da ação: $\gamma = 0{,}30$, a probabilidade de a ação reter um cliente que cancelaria.
+\end{itemize}
+
+O custo é pago para todo cliente abordado. O ganho só ocorre se o cliente fosse cancelar, o que tem probabilidade $p_i$, e se a ação funcionar, o que tem probabilidade $\gamma$. O ganho esperado e o lucro esperado de abordar o cliente $i$ são, portanto,
+\begin{equation}
+  g_i = \gamma\, p_i\, v_i, \qquad \ell_i = g_i - c_i .
+  \label{eq:lucro}
+\end{equation}
+
+\subsection{Formulação}
+
+Seja $x_i = 1$ se o cliente $i$ é abordado e $x_i = 0$ caso contrário. O problema é
+\begin{align}
+  \max\ & \sum_{i=1}^{n} \ell_i\, x_i \label{eq:obj}\\
+  \text{s.a.}\ & \sum_{i=1}^{n} c_i\, x_i \le B, \label{eq:orc}\\
+  & x_i \in \{0,1\}, \quad i = 1,\dots,n. \label{eq:bin}
+\end{align}
+
+Trata-se de uma mochila 0-1 em que o lucro esperado $\ell_i$ faz o papel do retorno, o custo $c_i$ faz o papel do peso e o orçamento $B$, o da capacidade. Vale notar que, na notação usual do problema, $c_i$ costuma designar o retorno; aqui $c_i$ é sempre o custo.
+
+Como todo custo é positivo, um cliente com $\ell_i \le 0$ nunca melhora a solução. Esses clientes são descartados antes da otimização, e os demais formam o conjunto de candidatos. Da Eq.~\eqref{eq:lucro}, um cliente é candidato quando $p_i > c_i / (\gamma v_i)$, limiar que fica entre 0,18 e 0,24 conforme a mensalidade.
+
+O orçamento é definido como uma fração do custo de abordar todos os $n$ clientes, $B = f \sum_i c_i$, com $f$ igual a 5\%, 10\%, 20\% e 30\%.
+
+\subsection{Programação Inteira}
+
+O modelo~\eqref{eq:obj}--\eqref{eq:bin} foi escrito com a biblioteca PuLP~\cite{mitchell2011}, com uma variável binária por candidato, e resolvido pelo CBC~\cite{forrest2005}, um resolvedor de código aberto do tipo \emph{branch-and-cut}. O \emph{gap} relativo de parada foi fixado em zero: o resolvedor só termina ao provar que a solução é ótima ou ao atingir o limite de tempo, fixado em 120~s. Cada execução registra se a otimalidade foi provada.
+
+A detecção de simetria do CBC foi desativada. Em testes preliminares com instâncias maiores, geradas por reamostragem com reposição, clientes repetidos produziam colunas idênticas e essa etapa consumia vários segundos sem benefício; em teste com a base completa, o ótimo encontrado é o mesmo com e sem ela.
+
+Como verificação independente, as 164 instâncias do estudo foram também resolvidas com o resolvedor HiGHS, disponível na biblioteca SciPy. A maior diferença de lucro entre os dois resolvedores foi inferior a $10^{-8}$.
+
+\subsection{Heurísticas gulosas}
+
+As duas heurísticas seguem o mesmo procedimento e diferem apenas no critério de ordenação:
+\begin{enumerate}
+  \item ordenam-se os candidatos em ordem decrescente do critério;
+  \item percorre-se a lista e inclui-se cada cliente cujo custo cabe no orçamento restante;
+  \item um cliente que não cabe é pulado e a varredura continua, o que aproveita sobras de orçamento.
+\end{enumerate}
+
+Na heurística por probabilidade, o critério é $p_i$: abordam-se primeiro os clientes com maior risco de cancelar, sem considerar valor nem custo. É a regra que reproduz a prática usual. Na heurística por razão, o critério é $g_i / c_i$, o ganho esperado por unidade de orçamento gasta. Como $\ell_i / c_i = g_i / c_i - 1$, essa ordem é a mesma da razão entre lucro e custo, isto é, a ordenação de Dantzig para o problema~\eqref{eq:obj}--\eqref{eq:bin}.
+
+O custo computacional das duas é o da ordenação, $O(n \log n)$. Ambas consideram apenas os candidatos, de modo que a comparação entre elas isola o efeito do critério de ordenação.
+
+Além das soluções, calcula-se para cada instância o limite superior dado pela relaxação linear, obtido pela mesma ordenação por razão com o item crítico incluído de forma fracionária.
+
+\subsection{Desenho experimental}
+
+Para avaliar o efeito do tamanho do problema, foram geradas subamostras da base com 500, 1.000, 2.000 e 4.000 clientes, dez subamostras por tamanho, sorteadas sem reposição, além da base completa, com 7.043 clientes. Cada instância foi resolvida com os quatro orçamentos, sempre calculados sobre o custo total da própria instância. São 41 conjuntos de clientes e 164 instâncias, cada uma resolvida pelos três métodos.
+
+As medidas são o lucro esperado da solução, o tempo de execução e o \emph{gap} de cada heurística em relação ao ótimo,
+\begin{equation}
+  \text{gap} = 100 \times \frac{z^{*} - z_{H}}{z^{*}},
+\end{equation}
+em que $z^{*}$ é o lucro da solução da PI e $z_{H}$ o da heurística. Um \emph{gap} de 1\% significa que a heurística obteve 99\% do lucro ótimo. O tempo da PI inclui a montagem do modelo e a chamada ao resolvedor; o tempo de cada heurística é a mediana de cinco execuções.
+
+Os experimentos de otimização foram executados em um computador com processador Intel Core i7-12650H e 16~GB de memória, com Windows~11, Python~3.14, PuLP~4.3.1 e o CBC distribuído no pacote cbcbox~2.929.
+
+\section{Estudo Experimental}
+\label{sec:experimentos}
+
+\subsection{Modelo preditivo}
+
+A Tabela~\ref{tab:modelos} resume o desempenho dos dois modelos e a Figura~\ref{fig:roc} mostra as curvas ROC e de calibração no conjunto de teste. Os modelos são praticamente equivalentes: a AUC é de 0,845 para ambos na validação cruzada, e a regressão logística tem F1 ligeiramente maior. O XGBoost foi escolhido pelo critério definido previamente, o menor escore de Brier na validação cruzada (0,1352 contra 0,1356), embora a diferença seja pequena.
+
+\begin{table}[!t]
+\centering
+\caption{Desempenho dos modelos preditivos}
+\label{tab:modelos}
+\begin{tabular}{llcccc}
+\toprule
+Modelo & Avaliação & AUC & Brier & \emph{Log-loss} & F1 \\
+\midrule
+Reg. logística & Teste (20\%) & 0,842 & 0,1381 & 0,4204 & 0,606 \\
+Reg. logística & Val. cruzada & 0,845 & 0,1356 & 0,4174 & 0,603 \\
+XGBoost & Teste (20\%) & 0,845 & 0,1357 & 0,4168 & 0,583 \\
+XGBoost & Val. cruzada & 0,845 & 0,1352 & 0,4159 & 0,582 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.78\textwidth]{roc_calibracao.png}
+\caption{Curva ROC e curva de calibração dos dois modelos no conjunto de teste.}
+\label{fig:roc}
+\end{figure*}
+
+Com as probabilidades do XGBoost, 3.362 dos 7.043 clientes (47,7\%) têm lucro esperado positivo e são candidatos; a soma desses lucros, US\$~282.397, é o máximo que uma campanha sem restrição de orçamento poderia obter. Abordar todos os clientes custaria US\$~308.885, e abordar apenas os candidatos, US\$~168.572, ou 54,6\% desse total. Os quatro orçamentos estudados ficam abaixo desse valor, de modo que a restrição de orçamento é ativa em todos os casos.
+
+\subsection{Base completa}
+
+A Tabela~\ref{tab:base} traz os resultados na base completa. A PI provou a otimalidade nos quatro orçamentos, em 0,34~s a 0,84~s, e usa o orçamento quase por inteiro: a sobra não passa de US\$~0,20. O lucro ótimo vai de US\$~56.882, com 5\% de orçamento, a US\$~232.663, com 30\%, o que corresponde a 20,1\% e 82,4\% do máximo sem restrição.
+
+\begin{table*}[!t]
+\centering
+\caption{Resultados na base completa (7.043 clientes)}
+\label{tab:base}
+\begin{tabular}{rrrrrrrrrrr}
+\toprule
+ & & \multicolumn{3}{c}{Lucro esperado (US\$)} & \multicolumn{2}{c}{\emph{Gap} (\%)} & \multicolumn{3}{c}{Clientes selecionados} & \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-7}\cmidrule(lr){8-10}
+$f$ & $B$ (US\$) & PI & Razão & Prob. & Razão & Prob. & PI & Razão & Prob. & Tempo PI (s) \\
+\midrule
+5\%  & 15.444 & 56.882,03  & 56.863,04  & 56.655,52  & 0,033 & 0,398 & 278   & 278   & 290   & 0,84 \\
+10\% & 30.888 & 104.626,92 & 104.614,54 & 104.367,07 & 0,012 & 0,248 & 559   & 558   & 581   & 0,34 \\
+20\% & 61.777 & 179.708,69 & 179.703,01 & 179.447,75 & 0,003 & 0,145 & 1.148 & 1.148 & 1.176 & 0,35 \\
+30\% & 92.665 & 232.662,50 & 232.657,87 & 232.392,22 & 0,002 & 0,116 & 1.759 & 1.760 & 1.799 & 0,34 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+A heurística por razão perde no máximo 0,033\% do lucro ótimo, entre US\$~5 e US\$~19; em outras palavras, alcança mais de 99,96\% dele. Sua solução é quase a mesma da PI: os dois conjuntos de clientes diferem em apenas três a seis clientes. A diferença está na fronteira do orçamento, onde a PI troca alguns clientes para aproveitar a sobra que a heurística deixa, de US\$~3 a US\$~6.
+
+A heurística por probabilidade perde mais, de 0,12\% a 0,40\%, ou US\$~227 a US\$~270, e sua solução difere da ótima em 38 a 92 clientes. Ela seleciona mais clientes que a PI com o mesmo orçamento (12 a 40 a mais), porque escolhe pelo risco sem considerar o valor: inclui clientes de mensalidade mais baixa, baratos de abordar mas de menor retorno. A Figura~\ref{fig:gap_orc} mostra que o \emph{gap} das duas heurísticas diminui à medida que o orçamento aumenta.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig2_gap_por_orcamento.pdf}
+\caption{\emph{Gap} das heurísticas em relação ao ótimo na base completa, por orçamento.}
+\label{fig:gap_orc}
+\end{figure}
+
+O limite da relaxação linear ficou entre US\$~0,74 e US\$~1,93 acima do ótimo inteiro, uma folga inferior a 0,004\%. Isso tem duas consequências. A primeira é que a enumeração fica contida: o resolvedor explorou entre 8,7 mil e 22,3 mil nós por orçamento, cada um muito barato por haver uma única restrição, o que explica o tempo curto da PI. O orçamento de 5\%, que tem a maior folga, exigiu 22,3 mil nós, mais que o dobro dos demais, e por isso levou 0,84~s contra cerca de 0,34~s. A segunda é que o próprio limite, calculado em $O(n \log n)$, já certifica a qualidade da heurística por razão: sem resolver a PI, sabe-se que ela perde no máximo 0,04\% do lucro ótimo nessa base.
+
+Por fim, a seleção ótima concentra-se em clientes de alto risco: a probabilidade média de cancelamento dos selecionados vai de 85,8\%, com 5\% de orçamento, a 64,7\%, com 30\%. A taxa de cancelamento observada nesses mesmos grupos, 86,0\% e 62,6\%, acompanha de perto a prevista, o que é coerente com a boa calibração do modelo.
+
+\subsection{Efeito do tamanho e do orçamento}
+
+A Tabela~\ref{tab:tamanho} e a Figura~\ref{fig:gap_n} mostram os resultados por tamanho de instância. A PI provou a otimalidade nas 164 instâncias.
+
+\begin{table}[!t]
+\centering
+\caption{Perda das heurísticas em relação ao ótimo (\%) e tempo médio da PI, por tamanho}
+\label{tab:tamanho}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{rrrrrrrrr}
+\toprule
+ & & \multicolumn{3}{c}{Razão} & \multicolumn{3}{c}{Probabilidade} & \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}
+$n$ & Inst. & Média & D.p. & Máx. & Média & D.p. & Máx. & PI (s) \\
+\midrule
+500   & 40 & 0,164 & 0,269 & 1,381 & 0,477 & 0,514 & 2,544 & 0,09 \\
+1.000 & 40 & 0,089 & 0,093 & 0,349 & 0,311 & 0,226 & 1,213 & 0,12 \\
+2.000 & 40 & 0,055 & 0,062 & 0,219 & 0,273 & 0,174 & 0,814 & 0,15 \\
+4.000 & 40 & 0,029 & 0,032 & 0,137 & 0,223 & 0,107 & 0,502 & 0,26 \\
+7.043 & 4  & 0,013 & 0,015 & 0,033 & 0,227 & 0,127 & 0,398 & 0,47 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.82\textwidth]{fig4_gap_por_n.pdf}
+\caption{\emph{Gap} médio das heurísticas em função do número de clientes, para cada orçamento. As barras indicam o desvio padrão entre as dez subamostras.}
+\label{fig:gap_n}
+\end{figure*}
+
+O \emph{gap} da heurística por razão cai de forma consistente com o tamanho: de 0,164\% em média com 500 clientes para 0,013\% na base completa. O pior caso segue a mesma tendência, de 1,38\% para 0,03\%. O orçamento tem efeito semelhante: nas instâncias de 500 clientes, o \emph{gap} médio é de 0,39\% com orçamento de 5\% e de 0,04\% com orçamento de 30\%. A heurística por razão encontrou exatamente a solução ótima em 18 das 164 instâncias.
+
+A heurística por probabilidade também melhora com o tamanho, mas estabiliza: o \emph{gap} médio cai de 0,48\% para cerca de 0,22\% e não diminui mais a partir de 4.000 clientes. Seu pior caso foi de 2,54\%, em uma instância de 500 clientes com orçamento de 5\%. Ela encontrou o ótimo em três instâncias e superou a heurística por razão em cinco das 164.
+
+\subsection{Tempo de execução}
+
+A Figura~\ref{fig:tempo} mostra o tempo médio dos três métodos. As heurísticas levam de 0,03~ms a 0,5~ms em média e nunca passaram de 1~ms. A PI leva de 0,09~s a 0,47~s em média, com máximo de 0,84~s, cerca de três ordens de grandeza a mais. Parte desse tempo é custo fixo de montar o modelo e chamar o resolvedor, que roda como um processo externo. Em termos absolutos, os dois tempos são desprezíveis para uma campanha planejada com dias de antecedência.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig3_tempo_por_n.pdf}
+\caption{Tempo médio de execução em função do número de clientes (escalas logarítmicas).}
+\label{fig:tempo}
+\end{figure}
+
+\subsection{Discussão}
+
+Dois fatores explicam por que as heurísticas ficam tão perto do ótimo nessa aplicação.
+
+O primeiro é a relação entre o tamanho dos itens e a capacidade. Como visto na Seção~\ref{sec:revisao}, a perda da heurística por razão em relação ao limite superior não passa do lucro de um único cliente, o item crítico. Na base completa, o maior lucro individual é de US\$~284, enquanto o lucro ótimo é de dezenas a centenas de milhares de dólares. Quanto mais clientes cabem no orçamento, menor o peso de um cliente isolado no total, e por isso o \emph{gap} cai tanto com $n$ quanto com $B$. O mesmo raciocínio explica o comportamento oposto nas instâncias pequenas com orçamento apertado: com 500 clientes e 5\% de orçamento, a solução tem cerca de vinte clientes, e a troca de um deles já pode representar mais de 1\% do lucro.
+
+O segundo fator é a estrutura de custos adotada. Como tanto o valor quanto a parte variável do custo são proporcionais à mensalidade, a razão entre ganho e custo é
+\begin{equation}
+  \frac{g_i}{c_i} = p_i \cdot \frac{3{,}6\, m_i}{5 + 0{,}6\, m_i},
+\end{equation}
+e o segundo fator varia pouco, de 4,1 a 5,6, entre a menor e a maior mensalidade. A ordenação por razão é, portanto, dominada por $p_i$: entre os candidatos, a correlação de postos entre os dois critérios é de 0,99. Isso explica por que a heurística por probabilidade, mesmo ignorando valor e custo, perde menos de 0,5\% em média. Se os custos fossem menos alinhados ao valor do cliente, por exemplo com ofertas de custo fixo alto, os dois critérios se afastariam e a perda da regra usual tenderia a crescer.
+
+Nessas condições, a vantagem prática da PI não está no lucro adicional, de poucos dólares em relação à heurística por razão, mas em duas outras características. A primeira é a garantia: a PI entrega a solução com prova de otimalidade, o que foi essencial neste estudo para medir as heurísticas. A segunda é a flexibilidade: restrições adicionais, como um número máximo de contatos por canal ou uma cota mínima por segmento de clientes, entram no modelo como novas inequações, enquanto a heurística gulosa não tem como tratá-las sem ser redesenhada.
+
+O estudo tem limitações. Os parâmetros financeiros são hipotéticos, e a taxa de sucesso da ação foi suposta igual para todos os clientes; na prática, ela varia e deveria ser estimada, idealmente a partir de campanhas com grupo de controle. A função objetivo é um valor esperado e não considera o risco nem o erro de estimação de $p_i$. Por fim, os resultados vêm de uma única base, com instâncias de até 7.043 clientes.
+
+\section{Conclusão}
+\label{sec:conclusao}
+
+Este trabalho formulou a seleção de clientes para uma campanha de retenção com orçamento limitado como um problema da mochila 0-1 e comparou a solução exata por Programação Inteira com duas heurísticas gulosas, usando probabilidades de cancelamento estimadas sobre a base IBM Telco Customer Churn.
+
+A Programação Inteira resolveu todas as 164 instâncias com prova de otimalidade em menos de um segundo, o que mostra que, nessa escala, o método exato é perfeitamente viável. A heurística gulosa por razão entre ganho e custo perdeu, em média, menos de 0,2\% do lucro ótimo em todos os tamanhos testados e 0,03\% ou menos na base completa. A heurística por probabilidade, que reproduz a prática de abordar os clientes de maior risco, teve perda maior, de 0,2\% a 0,5\% em média, mas ainda pequena. As perdas crescem quando há poucos clientes e o orçamento é apertado, situação em que chegaram a 1,4\% e 2,5\%.
+
+A conclusão prática é que, para campanhas grandes com custos proporcionais ao valor do cliente, ordenar pela razão entre ganho e custo é suficiente, e o limite da relaxação linear permite certificar essa qualidade a baixo custo. A Programação Inteira se justifica quando a campanha é pequena, quando se exige garantia de otimalidade ou quando há restrições adicionais além do orçamento.
+
+Como trabalhos futuros, sugere-se: estimar o efeito individual da ação de retenção em vez de supor uma taxa de sucesso única; avaliar as seleções pelo resultado observado, e não apenas pelo lucro esperado; considerar mais de uma ação possível por cliente, o que leva à mochila de múltipla escolha; e estudar o efeito do erro das probabilidades sobre a qualidade da decisão.
+
+\begin{thebibliography}{10}
+
+\bibitem{verbeke2012}
+W.~Verbeke, K.~Dejaeger, D.~Martens, J.~Hur, and B.~Baesens, ``New insights into churn prediction in the telecommunication sector: A profit driven data mining approach,'' \emph{European Journal of Operational Research}, vol.~218, no.~1, pp. 211--229, 2012.
+
+\bibitem{lemmens2020}
+A.~Lemmens and S.~Gupta, ``Managing churn to maximize profits,'' \emph{Marketing Science}, vol.~39, no.~5, pp. 956--973, 2020.
+
+\bibitem{kellerer2004}
+H.~Kellerer, U.~Pferschy, and D.~Pisinger, \emph{Knapsack Problems}. Berlin: Springer, 2004.
+
+\bibitem{cacchiani2022}
+V.~Cacchiani, M.~Iori, A.~Locatelli, and S.~Martello, ``Knapsack problems --- An overview of recent advances. Part I: Single knapsack problems,'' \emph{Computers \& Operations Research}, vol.~143, art. 105692, 2022.
+
+\bibitem{dantzig1957}
+G.~B. Dantzig, ``Discrete-variable extremum problems,'' \emph{Operations Research}, vol.~5, no.~2, pp. 266--288, 1957.
+
+\bibitem{land1960}
+A.~H. Land and A.~G. Doig, ``An automatic method of solving discrete programming problems,'' \emph{Econometrica}, vol.~28, no.~3, pp. 497--520, 1960.
+
+\bibitem{wolsey2020}
+L.~A. Wolsey, \emph{Integer Programming}. Hoboken: Wiley, 2020.
+
+\bibitem{gomezvargas2025}
+N.~Gómez-Vargas, S.~Maldonado, and C.~Vairetti, ``A predict-and-optimize approach to profit-driven churn prevention,'' \emph{European Journal of Operational Research}, vol.~324, no.~2, pp. 555--566, 2025.
+
+\bibitem{vanderschueren2024}
+T.~Vanderschueren, B.~Baesens, T.~Verdonck, and W.~Verbeke, ``A new perspective on classification: Optimally allocating limited resources to uncertain tasks,'' \emph{Decision Support Systems}, vol.~179, art. 114151, 2024.
+
+\bibitem{sikri2024}
+A.~Sikri, R.~Jameel, S.~M. Idrees, and H.~Kaur, ``Enhancing customer retention in telecom industry with machine learning driven churn prediction,'' \emph{Scientific Reports}, vol.~14, art. 13097, 2024.
+
+\bibitem{ibmtelco}
+IBM, ``Telco customer churn,'' conjunto de dados de exemplo. [Online]. Disponível: \url{https://www.kaggle.com/datasets/blastchar/telco-customer-churn}
+
+\bibitem{pedregosa2011}
+F.~Pedregosa \emph{et al.}, ``Scikit-learn: Machine learning in Python,'' \emph{Journal of Machine Learning Research}, vol.~12, pp. 2825--2830, 2011.
+
+\bibitem{chen2016}
+T.~Chen and C.~Guestrin, ``XGBoost: A scalable tree boosting system,'' in \emph{Proceedings of the 22nd ACM SIGKDD International Conference on Knowledge Discovery and Data Mining}, 2016, pp. 785--794.
+
+\bibitem{brier1950}
+G.~W. Brier, ``Verification of forecasts expressed in terms of probability,'' \emph{Monthly Weather Review}, vol.~78, no.~1, pp. 1--3, 1950.
+
+\bibitem{mitchell2011}
+S.~Mitchell, M.~O'Sullivan, and I.~Dunning, ``PuLP: A linear programming toolkit for Python,'' Department of Engineering Science, The University of Auckland, Auckland, New Zealand, 2011.
+
+\bibitem{forrest2005}
+J.~Forrest and R.~Lougee-Heimer, ``CBC user guide,'' in \emph{Emerging Theory, Methods, and Applications}, ser. INFORMS TutORials in Operations Research. INFORMS, 2005, pp. 257--277.
+
+\end{thebibliography}
+
+\end{document}
