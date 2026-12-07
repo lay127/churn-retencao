@@ -18,7 +18,7 @@ N_FOLDS = 5          # validação cruzada estratificada
 FRACAO_TESTE = 0.20  # holdout usado só para reportar métricas
 
 # ---------------------------------------------------------------------------
-# Premissas financeiras (ver artigo/secoes/metodologia_dados.tex)
+# Premissas financeiras (ver artigo/artigo.tex, seção "Parâmetros financeiros")
 # ---------------------------------------------------------------------------
 # Valor do cliente: receita que deixa de ser perdida se ele permanecer
 #   V_i = MonthlyCharges_i * HORIZONTE_MESES
