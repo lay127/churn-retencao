@@ -1,7 +1,7 @@
 # Retenção de clientes sob orçamento: Programação Inteira × Heurística Gulosa
 
 Trabalho final de Otimização de Sistemas (PUC Minas, Prof. Maury Gouvêa).
-Grupo: Glória Eleanor, Layla Silva, Pedro Couto.
+Grupo: Glória Eleonor, Layla Silva, Pedro Couto.
 
 Seleção de clientes para ações de retenção (problema da mochila 0-1) a partir
 de probabilidades de churn estimadas sobre a base IBM Telco Customer Churn.
